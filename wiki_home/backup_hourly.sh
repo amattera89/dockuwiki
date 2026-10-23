@@ -1,17 +1,13 @@
-#!/bin/bash
+#!/bin/sh
+set -u
 
-# bail out if we hit an error
-set -e
+trap 'exit 0' HUP INT TERM
 
-HOME=/home/wiki
-
-cd /home/wiki
-
-while true
-do
-	echo "Backup script running. Sleeping for 1 hour..."
-	sleep 3600
-
-	./backup_once.sh
+while :; do
+    echo "Backup service sleeping for 1 hour"
+    sleep 3600 &
+    wait $! || exit 0
+    if ! /home/wiki/backup_once.sh; then
+        echo "Backup failed; another attempt will run in 1 hour" >&2
+    fi
 done
-

@@ -1,51 +1,68 @@
-# containerwiki
-# ---------------------------------------------
+# syntax=docker/dockerfile:1.7
+ARG PHP_IMAGE=php:8.4.27-fpm-trixie
+FROM ${PHP_IMAGE}
 
-# Used for x86 systems
-FROM debian:bullseye
+ARG DOKUWIKI_VERSION=2026-07-14c
+ARG DOKUWIKI_SHA256=7e9b4dcb5ecb91a57f71b9b77dcec7bcf929959881464796611349ed1d183176
 
+LABEL org.opencontainers.image.title="DockuWiki" \
+      org.opencontainers.image.description="DokuWiki with Nginx, PHP-FPM and Git backups" \
+      org.opencontainers.image.version="${DOKUWIKI_VERSION}" \
+      org.opencontainers.image.licenses="GPL-2.0-only"
 
-# install what we need
-RUN DEBIAN_FRONTEND=noninteractive apt-get update && apt-get dist-upgrade -y && apt-get install -y php7.4 openssh-client nginx php7.4-fpm \
-    curl php7.4-gd git supervisor php7.4-xml \
-    && apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
-RUN php --version
-# download the latest dokuwiki to /tmp
-RUN cd /tmp && curl -O "https://download.dokuwiki.org/src/dokuwiki/dokuwiki-stable.tgz"
+ENV DOKUWIKI_VERSION="${DOKUWIKI_VERSION}" \
+    WIKI_HOME=/home/wiki \
+    WIKI_ROOT=/home/wiki/web
 
-# make PHP more secure
-RUN echo "cgi.fix_pathinfo = 0;" >> /etc/php/7.4/fpm/php.ini
+RUN set -eux; \
+    saved_apt_mark="$(apt-mark showmanual)"; \
+    apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        ca-certificates curl git nginx openssh-client supervisor \
+        libfreetype6-dev libicu-dev libjpeg62-turbo-dev libonig-dev libpng-dev libwebp-dev; \
+    docker-php-ext-configure gd --with-freetype --with-jpeg --with-webp; \
+    docker-php-ext-install -j"$(nproc)" gd intl mbstring; \
+    apt-mark auto '.*' >/dev/null; \
+    apt-mark manual ${saved_apt_mark} ca-certificates curl git nginx openssh-client supervisor; \
+    ldd "$(php -r 'echo ini_get("extension_dir");')"/*.so \
+      | awk '/=>/ { print $(NF-1) }' \
+      | sort -u \
+      | xargs -r dpkg-query --search \
+      | cut -d: -f1 \
+      | sort -u \
+      | xargs -r apt-mark manual; \
+    DEBIAN_FRONTEND=noninteractive apt-get purge -y --auto-remove \
+        libfreetype6-dev libicu-dev libjpeg62-turbo-dev libonig-dev libpng-dev libwebp-dev; \
+    rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* /etc/nginx/sites-enabled/*; \
+    groupadd --gid 10001 wiki; \
+    useradd --uid 10001 --gid 10001 --create-home --home-dir /home/wiki --shell /bin/sh wiki; \
+    mkdir -p /home/wiki/web /opt/dokuwiki /tmp/nginx/client_body /tmp/nginx/proxy \
+        /tmp/nginx/fastcgi /tmp/nginx/uwsgi /tmp/nginx/scgi /tmp/supervisor; \
+    curl --fail --location --show-error --retry 3 \
+      --output /opt/dokuwiki/dokuwiki.tgz \
+      "https://github.com/dokuwiki/dokuwiki/releases/download/release-${DOKUWIKI_VERSION}/dokuwiki-${DOKUWIKI_VERSION}.tgz"; \
+    echo "${DOKUWIKI_SHA256}  /opt/dokuwiki/dokuwiki.tgz" | sha256sum --check --strict; \
+    chown -R wiki:wiki /home/wiki /tmp/nginx /tmp/supervisor
 
-# up the max payload size
-RUN sed -i 's/^upload_max_filesize.*/upload_max_filesize = 100M/' /etc/php/7.4/fpm/php.ini
-RUN sed -i 's/^post_max_size.*/post_max_size = 100M/' /etc/php/7.4/fpm/php.ini
+COPY php.ini /usr/local/etc/php/conf.d/zz-dockuwiki.ini
+COPY php-fpm-pool.conf /usr/local/etc/php-fpm.d/zz-dockuwiki.conf
+COPY nginx.conf /etc/nginx/nginx.conf
+COPY dokuwiki.conf /etc/nginx/conf.d/dokuwiki.conf
+COPY supervisord.conf /etc/supervisor/supervisord.conf
+COPY --chown=wiki:wiki wiki_home/ /home/wiki/
 
-# ensure the pid dir exists for php-fpm
-RUN mkdir -p /run/php
+RUN set -eux; \
+    rm -f /usr/local/etc/php-fpm.d/www.conf; \
+    chmod 0755 /home/wiki/*.sh /home/wiki/supervisor_fatal_exit.py; \
+    chmod 0644 /home/wiki/gitignore /opt/dokuwiki/dokuwiki.tgz
 
-# supervisor requires that our processes stay foregrounded
-RUN sed -i -e "s/;daemonize\s*=\s*yes/daemonize = no/g" /etc/php/7.4/fpm/php-fpm.conf
-RUN echo "daemon off;" >> /etc/nginx/nginx.conf
-
-# clear out any existing configs that ship with nginx
-RUN rm /etc/nginx/sites-enabled/*
-
-# load in our nginx config for dokuwiki
-ADD dokuwiki.conf /etc/nginx/sites-enabled/
-
-# load in our supervisor config that runs our processes (nginx/php/autobackup)
-ADD supervisord.conf /etc/supervisord.conf
-
-# create an unprivileged 'wiki' user to run commands under (w/ access to web content)
-RUN useradd -ms /bin/bash wiki && usermod -a -G www-data wiki
-
-# copy scripts/files
-COPY wiki_home/* /home/wiki/
-RUN chown -R wiki:wiki /home/wiki
-RUN chmod +x /home/wiki/*.sh
-
-# publish nginx port
+USER 10001:10001
+WORKDIR /home/wiki
 EXPOSE 3000
+VOLUME ["/home/wiki/web", "/home/wiki/.ssh"]
 
-# get the party started
-CMD /home/wiki/start.sh
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD curl --fail --silent --show-error http://127.0.0.1:3000/healthz || exit 1
+
+ENTRYPOINT ["/home/wiki/start.sh"]
+CMD ["/usr/bin/supervisord", "-c", "/etc/supervisor/supervisord.conf"]

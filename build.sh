@@ -1,3 +1,14 @@
-#!/bin/bash
+#!/bin/sh
+set -eu
 
-docker buildx build --push --platform linux/arm/v7,linux/arm64/v8,linux/amd64 --tag amattera89/dockuwiki:1.0 .
+IMAGE_NAME="${IMAGE_NAME:-dockuwiki:2026-07-14c-php8.4.27}"
+PLATFORMS="${PLATFORMS:-linux/amd64}"
+OUTPUT_MODE="${OUTPUT_MODE:---load}"
+
+# For a registry build use, for example:
++# PLATFORMS=linux/amd64,linux/arm64 OUTPUT_MODE=--push IMAGE_NAME=registry/dockuwiki:tag ./build.sh
+docker buildx build \
+    --platform "$PLATFORMS" \
+    "$OUTPUT_MODE" \
+    --tag "$IMAGE_NAME" \
+    .

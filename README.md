@@ -1,102 +1,140 @@
 # DockuWiki
-A good old fashioned self backup-ing doku**wiki** in a box.
 
+A non-root DokuWiki container with Nginx, PHP-FPM and hourly Git backups.
 
-### But what is it?
-A self installing instance of the venerable [dokuwiki](https://dokuwiki.org) that backs itself up to a git repo every hour. All wrapped up in a docker image (sorry, bow not included).
+## Pinned software
 
+- Base: `php:8.4.27-fpm-trixie` (Debian Trixie variant, explicit tag)
+- PHP: `8.4.27`
+- DokuWiki: `2026-07-14c` (`Mort` 57.3)
+- DokuWiki SHA-256: `7e9b4dcb5ecb91a57f71b9b77dcec7bcf929959881464796611349ed1d183176`
 
-### But why is it?
-I wanted a dead simple method of setting up wikis without hassle. Using a git repo for backups simplifies deployment and eliminates the need for a host with persistent storage.
+DokuWiki 2026-07-14c declares PHP `>=8.2`. PHP 8.4 receives security support through
+2028-12-31. PHP 8.4.27 meets the fixed-version threshold for CVE-2026-109618 and
+CVE-2026-109619.
 
+The base tag is fixed but not digest-pinned. Pinning a registry digest gives byte-for-byte
+base selection, but also prevents rebuilt base images from delivering Debian fixes under the
+same PHP tag. Production CI should resolve, review and periodically update the multi-arch
+digest, for example `FROM php:8.4.27-fpm-trixie@sha256:...`.
 
-### How do I use it?
-1. [Install Docker](https://docs.docker.com/engine/installation/) if you haven't already.
+## Build
 
+```sh
+./build.sh
+```
 
-2. Create an empty git repo (i.e. BitBucket, GitHub, your own server). In step 3, let’s pretend you created a repo named "wiki" on BitBucket.
+The default creates `dockuwiki:2026-07-14c-php8.4.27` for local `linux/amd64` use.
+The official PHP base and installed Debian packages support `linux/amd64` and `linux/arm64`:
 
+```sh
+PLATFORMS=linux/amd64,linux/arm64 \
+OUTPUT_MODE=--push \
+IMAGE_NAME=registry.example/dockuwiki:2026-07-14c-php8.4.27 \
+./build.sh
+```
 
-3. ```$ docker run -d --restart=always --name=wiki -e SSH_PORT=22 -e SSH_DOMAIN=bitbucket.org -e REMOTE_URL=git@bitbucket.org:YOUR_BITBUCKET_USERNAME/wiki.git -p 3000:3000 ericbarch/dockuwiki```
+DokuWiki version and checksum can be overridden together with `--build-arg`; never change
+only one of them.
 
+## Runtime
 
-4. On the first run, the container will generate a unique SSH key. ```docker logs wiki``` to get the public key. Add this public key to the SSH Keys section of BitBucket, GitHub, your own server, etc.
+Required environment variables:
 
+- `REMOTE_URL`: SSH Git remote containing the wiki
+- `SSH_DOMAIN`: Git server hostname
 
-5. Wait a few moments, then access your freshly minted wiki at http://YOUR_DOCKER_HOST_IP:3000. The initial configuration page can be accessed at http://YOUR_DOCKER_HOST_IP:3000/install.php.
+Optional variables:
 
+- `SSH_PORT` (default `22`)
+- `GIT_BRANCH` (default `master`, preserving the legacy behavior)
+- `SSH_HOST_KEY_SHA256`: expected `SHA256:...` SSH host-key fingerprint
 
-### Can I run it on a Pi?
-Sure, I'm not going to tell you how to live your life:
+If no private key exists, the first start creates an Ed25519 deploy key and prints only its
+public key. Persist or mount `/home/wiki/.ssh`. For strict host authentication, mount a
+pre-approved `known_hosts` file read/write at `/home/wiki/.ssh/known_hosts`, or set
+`SSH_HOST_KEY_SHA256`. Without either, first use is explicitly trust-on-first-use.
 
-1. Install Docker (it's officially supported for ARM!)
+Example:
 
-2. Give the pi user access to the Docker daemon: ```sudo usermod -a -G docker pi```. Reboot time!
+```sh
+docker run --rm --name dockuwiki \
+  --read-only \
+  --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+  -p 3000:3000 \
+  -e REMOTE_URL=git@example.org:team/wiki.git \
+  -e SSH_DOMAIN=example.org \
+  -v dockuwiki-web:/home/wiki/web \
+  -v dockuwiki-ssh:/home/wiki/.ssh \
+  dockuwiki:2026-07-14c-php8.4.27
+```
 
-3. Follow the same steps from the "How do I use it?" section above, but replace "ericbarch/dockuwiki" with "ericbarch/dockuwiki:rpi".
+The container and all services run as UID/GID `10001`. The two mounted paths must be writable
+by that identity. Files use mode `0640`, directories `0750`, and SSH material stricter modes.
+The application listens on port `3000`; existing Services targeting port 3000 need no change.
 
-4. [Do this](https://i.imgur.com/893Smv1.gif)
+## Health and Kubernetes
 
+No Ingress is provided or required. Recommended pod settings (apply separately to the existing
+workload after validating storage ownership):
 
-### What if I want to use this with Let's Encrypt on my Pi?
-Lucky for you, [I wrote a blog post about that](https://ericbarch.com/post/dockuwiki-letsencrypt-pi/)!
+```yaml
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+containers:
+  - name: dokuwiki
+    ports:
+      - name: http
+        containerPort: 3000
+    securityContext:
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop: ["ALL"]
+      readOnlyRootFilesystem: true
+    readinessProbe:
+      httpGet: {path: /healthz, port: http}
+      periodSeconds: 10
+    livenessProbe:
+      httpGet: {path: /healthz, port: http}
+      initialDelaySeconds: 20
+      periodSeconds: 30
+    volumeMounts:
+      - {name: tmp, mountPath: /tmp}
+      - {name: web, mountPath: /home/wiki/web}
+      - {name: ssh, mountPath: /home/wiki/.ssh}
+volumes:
+  - name: tmp
+    emptyDir: {sizeLimit: 64Mi}
+```
 
+Use persistent volumes for `web` and `ssh`. A single replica is required because the Git
+backup workflow is not a distributed lock. Existing volumes created with another UID need a
+one-time ownership migration performed outside this image.
 
-### What if I accidentally ignite my thermite packed PC and need to redeploy the wiki to a new machine?
-Just run the same docker command again and add the new SSH key it generates. If dockuwiki finds an existing wiki, it clones and hosts it.
+## Verification
 
+```sh
+docker build --pull --tag dockuwiki:test .
+docker run --rm --entrypoint php dockuwiki:test -v
+docker run --rm --entrypoint php dockuwiki:test -m
+docker run --rm --entrypoint nginx dockuwiki:test -t
+docker run --rm --entrypoint php-fpm dockuwiki:test -t
+trivy image --severity HIGH,CRITICAL --ignore-unfixed=false dockuwiki:test
+```
 
-### Can I get that with SSL?
-Nope. TLS only, baby. But that’s where Let’s Encrypt saves the day:
+For an HTTP test, use an empty test remote and provide the SSH settings, then verify `/healthz`,
+`/install.php`, a static asset, runtime UID/GID and graceful `docker stop --time 15` behavior.
+Never use a production deploy key for this test.
 
-1. Start the nginx container:
-    ```bash
-    $ docker run -d --restart=always --name=nginxproxy \
-        -p 80:80 -p 443:443 \
-        --name nginx-proxy \
-        -v /etc/nginx/certs \
-        -v /etc/nginx/vhost.d \
-        -v /usr/share/nginx/html \
-        -v /var/run/docker.sock:/tmp/docker.sock:ro \
-        jwilder/nginx-proxy
-    ```
+## Rollback
 
-2. Start the Let’s Encrypt container:
-    ```bash
-    $ docker run -d --restart=always --name=letsencrypt \
-        --volumes-from nginx-proxy \
-        -v /var/run/docker.sock:/var/run/docker.sock:ro \
-        jrcs/letsencrypt-nginx-proxy-companion
-    ```
-
-3. Start the Dockuwiki container with your domain name and email:
-    ```bash
-    $ docker run -d --restart=always --name=wiki \
-    -e SSH_PORT=22 -e SSH_DOMAIN=bitbucket.org -e REMOTE_URL=git@bitbucket.org:YOUR_BITBUCKET_USERNAME/wiki.git \
-    -e VIRTUAL_HOST=foo.bar.com -e LETSENCRYPT_HOST=foo.bar.com \
-    -e LETSENCRYPT_EMAIL=youremail@yourdomain.com ericbarch/dockuwiki
-    ```
-
-4. Make sure to add the SSH key that was generated by the dockuwiki container to your git host. Note that the Let's Encrypt container will take its sweet time generating keys and certs before HTTPS comes up.
-
-
-### How does it work?
-[Read up, friend!](https://ericbarch.com/post/dockuwiki/)
-
-
-### I don’t get the name
-I tried to be cute by combining "Docker" and "Doku". Get it? Hah!
-
-
-### Got any config recommendations?
-I live and die by [indexmenu](https://www.dokuwiki.org/plugin:indexmenu), [upgrade](https://www.dokuwiki.org/plugin:upgrade), and [bootstrap3](https://www.dokuwiki.org/template:bootstrap3). You can install all of these from the built in extension manager in your dockuwiki instance.
-
-### Can I force a backup?
-Sure! Just run ```docker exec -u wiki wiki /home/wiki/backup_once.sh``` to trigger a backup.
-
-### I’m going on vacation to the moon and won’t have internet access. How can I access my wiki?
-No problemo, moon bound traveler. Either take the machine with you that hosts dockuwiki, or use something like a Raspberry Pi to deploy a new instance with the same repo URL. I don’t suggest running multiple instances simultaneously, but your stand in wiki host will collect all your changes and continue attempting to reach the internet until it is safely back on Earth.
-
-
-### Who created this?
-A dude named Eric Barch that is hoping the community will embrace the project so he can collect mad internet karma and retire early.
+Keep the previous immutable image tag or digest and its manifests. Roll back only the image
+reference (`kubectl rollout undo deployment/<name>` when rollout history is available). Do not
+delete or recreate the web/SSH persistent volumes. Before first production start, snapshot the
+web volume or ensure the Git remote is fully pushed; DokuWiki/plugin upgrades may change data
+that an older image cannot safely interpret.

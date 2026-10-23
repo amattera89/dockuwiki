@@ -1,11 +1,9 @@
-#!/bin/bash
+#!/bin/sh
+set -eu
 
-# bail out if we hit an error
-set -e
+mkdir -p /tmp/nginx/client_body /tmp/nginx/proxy /tmp/nginx/fastcgi \
+    /tmp/nginx/uwsgi /tmp/nginx/scgi /tmp/supervisor
 
-# ensure the wiki is properly setup (run as the wiki user)
-su -c "/home/wiki/bootstrap_wiki.sh" -m "wiki" 
+/home/wiki/bootstrap_wiki.sh
 
-# start php/nginx/autobackup via supervisor
-echo "Starting supervisord. All child processes will be started WITHOUT root privileges"
-exec /usr/bin/supervisord -c /etc/supervisord.conf
+exec "$@"

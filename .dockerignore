@@ -1,0 +1,14 @@
+.git
+.gitignore
+.github
+.agents
+.codex
+*.secret
+*.pem
+*.key
+*.p12
+*.pfx
+id_*
+**/.ssh
+**/known_hosts
+README.md

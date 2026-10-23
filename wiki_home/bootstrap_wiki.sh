@@ -1,113 +1,106 @@
-#!/bin/bash
+#!/bin/sh
+set -eu
 
-# bail out if we hit an error
-set -e
+WIKI_HOME=/home/wiki
+SSH_DIRECTORY="${WIKI_HOME}/.ssh"
+REPO_PATH="${WIKI_HOME}/web"
+SSH_PORT="${SSH_PORT:-22}"
+GIT_BRANCH="${GIT_BRANCH:-master}"
 
-HOME=/home/wiki
-SSH_DIRECTORY=$HOME/.ssh
-REPO_PATH=$HOME/web
-WEB_OWNERSHIP=wiki:www-data
+if [ -z "${SSH_DOMAIN:-}" ]; then
+    echo "Need to set SSH_DOMAIN" >&2
+    exit 1
+fi
+if [ -z "${REMOTE_URL:-}" ]; then
+    echo "Need to set REMOTE_URL" >&2
+    exit 1
+fi
+case "$SSH_PORT" in *[!0-9]*|'') echo "SSH_PORT must be numeric" >&2; exit 1;; esac
+case "$SSH_DOMAIN" in -*|*[!A-Za-z0-9._:-]*) echo "SSH_DOMAIN contains invalid characters" >&2; exit 1;; esac
 
-# Use SSH port 22 unless is already specified
-SSH_PORT=${SSH_PORT:=22}
+umask 077
+mkdir -p "$SSH_DIRECTORY"
+chmod 0700 "$SSH_DIRECTORY"
 
-# ensure the SSH_DOMAIN and REMOTE_URL envs are set
-[ -z "$SSH_DOMAIN" ] && echo "Need to set SSH_DOMAIN" && exit 1;
-[ -z "$REMOTE_URL" ] && echo "Need to set REMOTE_URL" && exit 1;
-
-# need to check if .ssh dir exists. if not, create it and a key
-if [ ! -d "$SSH_DIRECTORY" ]; then
-	# Control will enter here if $DIRECTORY doesn't exist.
-	echo ".ssh does not exist. creating it and a key"
-	mkdir $SSH_DIRECTORY
-	ssh-keygen -t rsa -N "" -f $SSH_DIRECTORY/id_rsa
-
-	# pulling in public key of git server
-	while true
-	do
-		if [ -s $SSH_DIRECTORY/known_hosts ]
-		then
-			echo "SSH keys acquired!"
-			break
-		else
-			echo "scanning SSH host for keys..."
-			ssh-keyscan -p $SSH_PORT $SSH_DOMAIN > $SSH_DIRECTORY/known_hosts
-			sleep 1
-		fi
-	done
-
-	# configure git
-	git config --global user.email "wiki@$HOSTNAME"
-	git config --global user.name "wiki"
+if [ ! -f "$SSH_DIRECTORY/id_ed25519" ] && [ ! -f "$SSH_DIRECTORY/id_rsa" ]; then
+    echo "Generating a persistent Ed25519 deploy key"
+    ssh-keygen -q -t ed25519 -N "" -f "$SSH_DIRECTORY/id_ed25519"
 fi
 
-# print the wiki's public key
-echo ""
-echo "YOUR WIKI'S SSH PUBLIC KEY (ADD THIS TO YOUR GIT SERVER / HOSTING SERVICE):"
-cat $SSH_DIRECTORY/id_rsa.pub
-echo ""
+if [ ! -s "$SSH_DIRECTORY/known_hosts" ]; then
+    scan_file="$(mktemp "$SSH_DIRECTORY/known_hosts.XXXXXX")"
+    trap 'rm -f "$scan_file"' EXIT HUP INT TERM
+    attempt=1
+    while ! ssh-keyscan -T 5 -p "$SSH_PORT" "$SSH_DOMAIN" >"$scan_file" 2>/dev/null; do
+        if [ "$attempt" -ge 5 ]; then
+            echo "Unable to retrieve the SSH host key after 5 attempts" >&2
+            exit 1
+        fi
+        attempt=$((attempt + 1))
+        sleep 2
+    done
 
-if [ ! -d "$REPO_PATH" ]; then
-	mkdir $REPO_PATH
+    if [ -n "${SSH_HOST_KEY_SHA256:-}" ]; then
+        verified=false
+        for actual in $(ssh-keygen -lf "$scan_file" -E sha256 | awk '{print $2}'); do
+            if [ "$actual" = "$SSH_HOST_KEY_SHA256" ]; then
+                verified=true
+                break
+            fi
+        done
+        if [ "$verified" != true ]; then
+            echo "SSH host key fingerprint verification failed" >&2
+            exit 1
+        fi
+    else
+        echo "WARNING: trusting first-seen SSH host keys; mount known_hosts or set SSH_HOST_KEY_SHA256" >&2
+    fi
+    mv "$scan_file" "$SSH_DIRECTORY/known_hosts"
+    chmod 0600 "$SSH_DIRECTORY/known_hosts"
+    trap - EXIT HUP INT TERM
 fi
-cd $REPO_PATH
 
-echo "Script sleeping for 10s before attempt to sync with git..."
-sleep 10
+public_key=""
+for candidate in "$SSH_DIRECTORY/id_ed25519.pub" "$SSH_DIRECTORY/id_rsa.pub"; do
+    if [ -f "$candidate" ]; then public_key="$candidate"; break; fi
+done
+echo ""
+echo "WIKI SSH PUBLIC KEY (add this deploy key to the Git server):"
+cat "$public_key"
 echo ""
 
-set_perms () {
-	echo "setting proper ownership/permissions..."
-	chown -R $WEB_OWNERSHIP $REPO_PATH
-	chmod -R 770 $REPO_PATH/conf
-	chmod -R 770 $REPO_PATH/data
-	chmod -R 750 $REPO_PATH/lib
-	chmod -R 770 $REPO_PATH/lib/plugins
-	chmod -R 770 $REPO_PATH/lib/tpl
-	chmod 770 $REPO_PATH
+mkdir -p "$REPO_PATH"
 
-	return 0
+set_perms() {
+    find "$REPO_PATH" -type d -exec chmod 0750 {} +
+    find "$REPO_PATH" -type f -exec chmod 0640 {} +
 }
 
-# clone the repo. if it's empty, create and commit a new wiki.
 if [ ! -d "$REPO_PATH/.git" ]; then
-	# not a git repo. let's clone it
-	echo "cloning wiki..."
-	git clone $REMOTE_URL $REPO_PATH
+    if [ -n "$(find "$REPO_PATH" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
+        echo "$REPO_PATH is not empty and is not a Git repository" >&2
+        exit 1
+    fi
+    echo "Cloning wiki repository"
+    git clone "$REMOTE_URL" "$REPO_PATH"
+fi
 
-	if [ "`find .git/objects -type f | wc -l`" -eq "0" ]; then
-		echo "cloned empty repo. creating new wiki..."
+cd "$REPO_PATH"
+git config user.email "wiki@localhost"
+git config user.name "wiki"
 
-		# empty git repo, let's extract and commit dokuwiki
-		tar -xvzf /tmp/dokuwiki*.tgz -C $REPO_PATH --strip 1
-
-		# copy in gitignore
-		cp $HOME/gitignore $REPO_PATH/.gitignore
-
-		set_perms
-
-		git add -A
-		git commit -m "wiki created @ `date -u`"
-		echo 'wiki created and committed'
-
-		echo 'attempting push...'
-		git push -u origin master
-	else
-		# wiki with commits found
-		echo "wiki with commits found. successfully cloned."
-
-		# create dokuwiki gitignore'd dirs
-		if [ ! -d "$REPO_PATH/data/cache" ]; then
-			mkdir $REPO_PATH/data/cache
-			mkdir $REPO_PATH/data/index
-			mkdir $REPO_PATH/data/locks
-			mkdir $REPO_PATH/data/tmp
-		fi
-
-		set_perms
-	fi
+if ! git rev-parse --verify HEAD >/dev/null 2>&1; then
+    echo "Empty repository: installing verified DokuWiki ${DOKUWIKI_VERSION}"
+    tar -xzf /opt/dokuwiki/dokuwiki.tgz -C "$REPO_PATH" --strip-components=1
+    cp "$WIKI_HOME/gitignore" "$REPO_PATH/.gitignore"
+    git checkout -B "$GIT_BRANCH"
+    set_perms
+    git add -A
+    git commit -m "wiki created $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    git push -u origin "$GIT_BRANCH"
 else
-	echo 'wiki repo found. attempting pull...'
-	# we pull in case the wiki was modified externally since the last container boot
-	git pull origin master
+    git checkout "$GIT_BRANCH"
+    git pull --ff-only origin "$GIT_BRANCH"
+    mkdir -p data/cache data/index data/locks data/tmp
+    set_perms
 fi
