@@ -19,20 +19,23 @@ RUN set -eux; \
     apt-get update; \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         ca-certificates curl git nginx openssh-client supervisor \
+        libfreetype6 libicu76 libjpeg62-turbo libonig5 libpng16-16t64 libwebp7 \
         libfreetype6-dev libicu-dev libjpeg62-turbo-dev libonig-dev libpng-dev libwebp-dev; \
     docker-php-ext-configure gd --with-freetype --with-jpeg --with-webp; \
     docker-php-ext-install -j"$(nproc)" gd intl mbstring; \
     apt-mark auto '.*' >/dev/null; \
-    apt-mark manual ${saved_apt_mark} ca-certificates curl git nginx openssh-client supervisor; \
-    ldd "$(php -r 'echo ini_get("extension_dir");')"/*.so \
-      | awk '/=>/ { print $(NF-1) }' \
-      | sort -u \
-      | xargs -r dpkg-query --search \
-      | cut -d: -f1 \
-      | sort -u \
-      | xargs -r apt-mark manual; \
+    apt-mark manual ${saved_apt_mark} \
+        ca-certificates curl git nginx openssh-client supervisor \
+        libfreetype6 libicu76 libjpeg62-turbo libonig5 libpng16-16t64 libwebp7; \
     DEBIAN_FRONTEND=noninteractive apt-get purge -y --auto-remove \
         libfreetype6-dev libicu-dev libjpeg62-turbo-dev libonig-dev libpng-dev libwebp-dev; \
+    php -m | grep -Fx gd; \
+    php -m | grep -Fx intl; \
+    php -m | grep -Fx mbstring; \
+    if ldd "$(php -r 'echo ini_get("extension_dir");')"/*.so | grep -q 'not found'; then \
+        echo 'A PHP extension has an unresolved runtime dependency' >&2; \
+        exit 1; \
+    fi; \
     rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* /etc/nginx/sites-enabled/*; \
     groupadd --gid 10001 wiki; \
     useradd --uid 10001 --gid 10001 --create-home --home-dir /home/wiki --shell /bin/sh wiki; \
