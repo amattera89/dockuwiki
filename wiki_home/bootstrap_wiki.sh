@@ -106,6 +106,10 @@ if ! git -C "$REPO_PATH" rev-parse --verify HEAD >/dev/null 2>&1; then
 else
     git -C "$REPO_PATH" checkout "$GIT_BRANCH"
     git -C "$REPO_PATH" pull --ff-only origin "$GIT_BRANCH"
-    mkdir -p data/cache data/index data/locks data/tmp
+    mkdir -p \
+        "$REPO_PATH/data/cache" \
+        "$REPO_PATH/data/index" \
+        "$REPO_PATH/data/locks" \
+        "$REPO_PATH/data/tmp"
     set_perms
 fi
