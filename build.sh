@@ -6,7 +6,7 @@ PLATFORMS="${PLATFORMS:-linux/amd64}"
 OUTPUT_MODE="${OUTPUT_MODE:---load}"
 
 # For a registry build use, for example:
-+# PLATFORMS=linux/amd64,linux/arm64 OUTPUT_MODE=--push IMAGE_NAME=registry/dockuwiki:tag ./build.sh
+# PLATFORMS=linux/amd64,linux/arm64 OUTPUT_MODE=--push IMAGE_NAME=registry/dockuwiki:tag ./build.sh
 docker buildx build \
     --platform "$PLATFORMS" \
     "$OUTPUT_MODE" \
