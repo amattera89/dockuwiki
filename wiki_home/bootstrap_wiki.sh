@@ -85,22 +85,27 @@ if [ ! -d "$REPO_PATH/.git" ]; then
     git clone "$REMOTE_URL" "$REPO_PATH"
 fi
 
-cd "$REPO_PATH"
-git config user.email "wiki@localhost"
-git config user.name "wiki"
+if ! git -C "$REPO_PATH" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    echo "$REPO_PATH was cloned but is not recognized as a Git working tree" >&2
+    ls -la "$REPO_PATH" >&2
+    exit 1
+fi
 
-if ! git rev-parse --verify HEAD >/dev/null 2>&1; then
+git -C "$REPO_PATH" config --local user.email "wiki@localhost"
+git -C "$REPO_PATH" config --local user.name "wiki"
+
+if ! git -C "$REPO_PATH" rev-parse --verify HEAD >/dev/null 2>&1; then
     echo "Empty repository: installing verified DokuWiki ${DOKUWIKI_VERSION}"
     tar -xzf /opt/dokuwiki/dokuwiki.tgz -C "$REPO_PATH" --strip-components=1
     cp "$WIKI_HOME/gitignore" "$REPO_PATH/.gitignore"
-    git checkout -B "$GIT_BRANCH"
+    git -C "$REPO_PATH" checkout -B "$GIT_BRANCH"
     set_perms
-    git add -A
-    git commit -m "wiki created $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    git push -u origin "$GIT_BRANCH"
+    git -C "$REPO_PATH" add -A
+    git -C "$REPO_PATH" commit -m "wiki created $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    git -C "$REPO_PATH" push -u origin "$GIT_BRANCH"
 else
-    git checkout "$GIT_BRANCH"
-    git pull --ff-only origin "$GIT_BRANCH"
+    git -C "$REPO_PATH" checkout "$GIT_BRANCH"
+    git -C "$REPO_PATH" pull --ff-only origin "$GIT_BRANCH"
     mkdir -p data/cache data/index data/locks data/tmp
     set_perms
 fi
