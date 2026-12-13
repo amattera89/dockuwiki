@@ -15,19 +15,19 @@ ENV DOKUWIKI_VERSION="${DOKUWIKI_VERSION}" \
     WIKI_ROOT=/home/wiki/web
 
 RUN set -eux; \
-    saved_apt_mark="$(apt-mark showmanual)"; \
     apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get upgrade -y; \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         ca-certificates curl git nginx openssh-client supervisor \
         libfreetype6 libicu76 libjpeg62-turbo libonig5 libpng16-16t64 libwebp7 \
         libfreetype6-dev libicu-dev libjpeg62-turbo-dev libonig-dev libpng-dev libwebp-dev; \
     docker-php-ext-configure gd --with-freetype --with-jpeg --with-webp; \
     docker-php-ext-install -j"$(nproc)" gd intl mbstring; \
-    apt-mark auto '.*' >/dev/null; \
-    apt-mark manual ${saved_apt_mark} \
+    apt-mark manual \
         ca-certificates curl git nginx openssh-client supervisor \
         libfreetype6 libicu76 libjpeg62-turbo libonig5 libpng16-16t64 libwebp7; \
     DEBIAN_FRONTEND=noninteractive apt-get purge -y --auto-remove \
+        autoconf dpkg-dev file g++ gcc libc6-dev linux-libc-dev make pkg-config re2c \
         libfreetype6-dev libicu-dev libjpeg62-turbo-dev libonig-dev libpng-dev libwebp-dev; \
     php -m | grep -Fx gd; \
     php -m | grep -Fx intl; \
